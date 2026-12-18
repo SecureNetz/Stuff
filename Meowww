@@ -1,0 +1,1198 @@
+-- // :3 Turn Into A Funny Cat! ;D
+-- // Powered by WindUI | Mobile & PC Supported
+
+local Players = game:GetService("Players")
+local UserInputService = game:GetService("UserInputService")
+local TweenService = game:GetService("TweenService")
+local AssetService = game:GetService("AssetService")
+local InsertService = game:GetService("InsertService")
+local RunService = game:GetService("RunService")
+local ContentProvider = game:GetService("ContentProvider")
+
+local LocalPlayer = Players.LocalPlayer
+local Character = LocalPlayer.Character or LocalPlayer.CharacterAdded:Wait()
+local Humanoid = Character:WaitForChild("Humanoid")
+local Animator = Humanoid:WaitForChild("Animator")
+
+-- // Configuration Data
+local Config = {
+    IdleAnimId = 127596997795797, -- Cat Idle Animation
+    SprintSpeed = 23,
+    SprintJumpAnimId = 138652892634147, -- Cat Animation Pack V1 Jump Anim
+    PurrSoundId = 17867246413, -- cat purring
+    IdleMeowSoundIds = { 134699420140804, 134881862056957 },
+    IdleMeowInterval = 7,
+    LeaperJumpPower = 28, -- lower than default 50
+    LeaperJumpHeight = 3.5, -- lower than default ~7.2
+    DefaultFloorHeightOffset = 0.4, -- always-on studs above ground
+    DefaultToolArmPitchDeg = 65, -- always-on upward arm rotation in degrees when holding a Tool
+    LoopEmoteCycleDuration = 3.5, -- seconds before advancing a looping emote
+    SemiNoclipLimbParts = {
+        "LowerTorso",
+        "LeftUpperLeg", "LeftLowerLeg",
+        "RightUpperLeg", "RightLowerLeg",
+    },
+    GroundSupportParts = {
+        "HumanoidRootPart",
+        "UpperTorso", "Torso",
+        "LeftFoot", "RightFoot",
+        "Left Leg", "Right Leg",
+    },
+    MobileDragThreshold = 22, -- higher threshold = lower move sensitivity
+    MobileDragSensitivity = 0.55, -- lower multiplier = slower/more controlled drag
+    MovementAnims = {
+        walk  = { Folder = "walk",  Names = { "WalkAnim" }, Id = 135495778999818 },
+        run   = { Folder = "run",   Names = { "RunAnim" },  Id = 128300828787316 },
+        jump  = { Folder = "jump",  Names = { "JumpAnim" }, Id = 138652892634147 },
+        fall  = { Folder = "fall",  Names = { "FallAnim" }, Id = 102104304180524 },
+        climb = { Folder = "climb", Names = { "ClimbAnim"}, Id = 79004099318162  },
+        swim  = { Folder = "swim",  Names = { "Swim" },     Id = 131381286282746 },
+    },
+    Emotes = {
+        { Name = "Purr",             Id = 89792686783781,  Key = Enum.KeyCode.Z, KeyLabel = "Z", Loop = true  },
+        { Name = "Sleep Idle",       Id = 105016815489641, Key = Enum.KeyCode.X, KeyLabel = "X", Loop = true  },
+        { Name = "Sit-Up",           Id = 78845983097994,  Key = Enum.KeyCode.C, KeyLabel = "C", Loop = true  },
+        { Name = "Roll-Over",        Id = 111142874854090, Key = Enum.KeyCode.V, KeyLabel = "V", Loop = false },
+        { Name = "Lick",             Id = 78922227847987,  Key = Enum.KeyCode.B, KeyLabel = "B", Loop = true  },
+        { Name = "Furry Scratching", Id = 138698453633224, Key = Enum.KeyCode.N, KeyLabel = "N", Loop = true  },
+    },
+    Accessories = {
+        {
+            Name = "Snow Neko Ears",
+            Id = 83593730201080,
+            FallbackPart = "Head",
+            AttachmentName = "HatAttachment",
+            Link = "https://www.roblox.com/catalog/83593730201080/Snow-Neko-Ears",
+        },
+        {
+            Name = "Neko Tail",
+            Id = 122988501567686,
+            FallbackPart = "LowerTorso",
+            AttachmentName = "WaistBackAttachment",
+            Link = "https://www.roblox.com/catalog/122988501567686/Neko-Tail",
+        },
+        {
+            Name = "Adorable Cat Paws With Bow Bell In White",
+            Id = 71256496652118,
+            FallbackPart = "RightHand",
+            AttachmentName = "RightGripAttachment",
+            Link = "https://www.roblox.com/catalog/71256496652118/adorable-cat-paws-with-bow-bell-in-white",
+        },
+    }
+}
+
+-- // State
+local State = {
+    IdleEnabled = false,
+    SprintEnabled = false,
+    LeaperJumpsEnabled = false,
+    SemiNoclipEnabled = false,
+    FloorHeightOffset = Config.DefaultFloorHeightOffset,
+    ToolArmPitchDeg = Config.DefaultToolArmPitchDeg,
+    KeybindsEnabled = true,
+    MobileUIEnabled = false,
+    EmoteLoopEnabled = false,
+    AccessoriesEnabled = false,
+    StopOnMove = true,
+    ActiveEmoteName = nil,
+}
+
+local ResolvedIdCache = {}
+local AccessoryCache = {}
+local DefaultSlotIds = {} -- [folderName] = { [animName] = animationId }
+local CurrentEmoteTrack = nil
+local SprintJumpTrack = nil
+local SprintJumpTriggeredForMove = false
+local EquippedAccessories = {}
+local DefaultWalkSpeed = Humanoid and Humanoid.WalkSpeed or 16
+local DefaultJumpPower = Humanoid and Humanoid.JumpPower or 50
+local DefaultJumpHeight = Humanoid and Humanoid.JumpHeight or 7.2
+local MoveConn = nil
+local JumpConn = nil
+local RootJointOriginalC0 = nil
+local RightArmJoint = nil
+local RightArmOriginalC0 = nil
+local MobileLoopEmoteBtn = nil
+local MobileLoopStroke = nil
+local MobileLoopLocked = false
+local EmoteLoopToken = 0
+local EmoteLoopIndex = 0
+local LastIdleMeowIndex = 0
+
+-- // Audio Setup (Purr + Idle Meow Randomizer)
+local AudioContainer = Instance.new("Folder")
+AudioContainer.Name = "FunnyCatAudioFolder"
+AudioContainer.Parent = LocalPlayer:WaitForChild("PlayerGui")
+
+local PurrSound = Instance.new("Sound")
+PurrSound.Name = "FunnyCatPurrSound"
+PurrSound.SoundId = "rbxassetid://" .. tostring(Config.PurrSoundId)
+PurrSound.Looped = true
+PurrSound.Volume = 1
+PurrSound.Parent = AudioContainer
+
+local IdleMeowSounds = {}
+for idx, soundId in ipairs(Config.IdleMeowSoundIds) do
+    local s = Instance.new("Sound")
+    s.Name = "FunnyCatIdleMeow_" .. tostring(idx)
+    s.SoundId = "rbxassetid://" .. tostring(soundId)
+    s.Looped = false
+    s.Volume = 0.85
+    s.Parent = AudioContainer
+    table.insert(IdleMeowSounds, s)
+end
+
+task.spawn(function()
+    local toPreload = { PurrSound }
+    for _, s in ipairs(IdleMeowSounds) do
+        table.insert(toPreload, s)
+    end
+    pcall(function()
+        ContentProvider:PreloadAsync(toPreload)
+    end)
+end)
+
+local function SetPurrAudio(active)
+    if active then
+        pcall(function()
+            PurrSound.Looped = true
+            PurrSound.TimePosition = 0
+            PurrSound:Play()
+        end)
+    else
+        pcall(function()
+            PurrSound:Stop()
+        end)
+    end
+end
+
+local function IsPlayerMovingOrJumping()
+    if not Humanoid then return false end
+    if Humanoid.MoveDirection.Magnitude > 0.05 then
+        return true
+    end
+    local state = Humanoid:GetState()
+    if state == Enum.HumanoidStateType.Jumping or state == Enum.HumanoidStateType.Freefall then
+        return true
+    end
+    return false
+end
+
+task.spawn(function()
+    while true do
+        task.wait(Config.IdleMeowInterval)
+        if #IdleMeowSounds > 0 and not IsPlayerMovingOrJumping() and not State.ActiveEmoteName then
+            local pick = math.random(1, #IdleMeowSounds)
+            if #IdleMeowSounds > 1 and pick == LastIdleMeowIndex then
+                pick = (pick % #IdleMeowSounds) + 1
+            end
+            LastIdleMeowIndex = pick
+            local chosen = IdleMeowSounds[pick]
+            pcall(function()
+                chosen.TimePosition = 0
+                chosen:Play()
+            end)
+        end
+    end
+end)
+
+local function CopyAccessoryLinks()
+    local lines = {}
+    for _, item in ipairs(Config.Accessories) do
+        table.insert(lines, item.Name .. ": " .. item.Link)
+    end
+    local payload = table.concat(lines, "\n")
+
+    local copied = false
+    local copyFn = (setclipboard or toclipboard or (syn and syn.write_clipboard))
+    if copyFn then
+        copied = pcall(copyFn, payload)
+    end
+
+    pcall(function()
+        WindUI:Notify({
+            Title = "Links",
+            Content = copied and "Copied." or "Unavailable.",
+            Duration = 3,
+        })
+    end)
+end
+
+-- // Leaper Jumps & Safe Semi Noclip Helpers
+local function CaptureJumpDefaults(hum)
+    if not hum then return end
+    DefaultWalkSpeed = hum.WalkSpeed
+    if hum.UseJumpPower then
+        DefaultJumpPower = hum.JumpPower
+    else
+        DefaultJumpHeight = hum.JumpHeight
+    end
+end
+
+local function ApplyLeaperJumps(enabled)
+    if not Humanoid then return end
+    if enabled then
+        if Humanoid.UseJumpPower then
+            Humanoid.JumpPower = Config.LeaperJumpPower
+        else
+            Humanoid.JumpHeight = Config.LeaperJumpHeight
+        end
+    else
+        if Humanoid.UseJumpPower then
+            Humanoid.JumpPower = DefaultJumpPower
+        else
+            Humanoid.JumpHeight = DefaultJumpHeight
+        end
+    end
+end
+
+local function ApplySemiNoclipStep()
+    if not Character or not Humanoid then return end
+
+    for _, partName in ipairs(Config.GroundSupportParts) do
+        local part = Character:FindFirstChild(partName)
+        if part and part:IsA("BasePart") and not part.CanCollide then
+            part.CanCollide = true
+        end
+    end
+
+    if not State.SemiNoclipEnabled then return end
+
+    local humState = Humanoid:GetState()
+    local isFallingOrFreefall = (humState == Enum.HumanoidStateType.Freefall)
+
+    for _, partName in ipairs(Config.SemiNoclipLimbParts) do
+        local part = Character:FindFirstChild(partName)
+        if part and part:IsA("BasePart") then
+            if not isFallingOrFreefall and part.CanCollide then
+                part.CanCollide = false
+            elseif isFallingOrFreefall and not part.CanCollide then
+                part.CanCollide = true
+            end
+        end
+    end
+end
+
+-- // Load WindUI
+local WindUI = loadstring(game:HttpGet("https://github.com/Footagesus/WindUI/releases/latest/download/main.lua"))()
+
+local Window = WindUI:CreateWindow({
+    Title = ":3 Turn Into A Funny Cat! ;D",
+    Icon = "cat",
+    Author = "SecureNetz",
+    Folder = "FunnyCatScript",
+    Size = UDim2.fromOffset(520, 400),
+    Transparent = true,
+    Theme = "Dark",
+    Resizable = true,
+    SideBarWidth = 175,
+})
+
+Window:SetToggleKey(Enum.KeyCode.RightShift)
+
+-- // Animation Resolver
+local function ResolveAnimationId(rawId)
+    local digits = tostring(rawId):match("%d+") or tostring(rawId)
+    if ResolvedIdCache[digits] then
+        return ResolvedIdCache[digits]
+    end
+
+    local resolved = "rbxassetid://" .. digits
+    local ok, objs = pcall(function()
+        return game:GetObjects("rbxassetid://" .. digits)
+    end)
+
+    if ok and type(objs) == "table" and #objs > 0 then
+        local first = objs[1]
+        if first:IsA("Animation") and first.AnimationId ~= "" then
+            resolved = first.AnimationId
+        else
+            local nestedAnim = first:FindFirstChildWhichIsA("Animation", true)
+            if nestedAnim and nestedAnim.AnimationId ~= "" then
+                resolved = nestedAnim.AnimationId
+            end
+        end
+        for _, obj in ipairs(objs) do
+            pcall(function() obj:Destroy() end)
+        end
+    end
+
+    ResolvedIdCache[digits] = resolved
+    return resolved
+end
+
+-- // Animate Slot Injection (Idle + Walk/Run/Jump/Fall/Climb/Swim)
+local function CaptureDefaultSlots(animateScript)
+    if not animateScript then return end
+    local folderNames = { "idle", "walk", "run", "jump", "fall", "climb", "swim" }
+    for _, folderName in ipairs(folderNames) do
+        local folder = animateScript:FindFirstChild(folderName)
+        if folder then
+            DefaultSlotIds[folderName] = DefaultSlotIds[folderName] or {}
+            for _, animObj in ipairs(folder:GetChildren()) do
+                if animObj:IsA("Animation") and DefaultSlotIds[folderName][animObj.Name] == nil then
+                    DefaultSlotIds[folderName][animObj.Name] = animObj.AnimationId
+                end
+            end
+        end
+    end
+end
+
+local function SetFolderAnimationIds(animateScript, folderName, valueNames, resolvedIds)
+    local folder = animateScript:FindFirstChild(folderName)
+    if not folder then return end
+
+    local existingAnims = {}
+    for _, child in ipairs(folder:GetChildren()) do
+        if child:IsA("Animation") then
+            table.insert(existingAnims, child)
+        end
+    end
+
+    if #existingAnims == 0 then
+        for idx, vName in ipairs(valueNames) do
+            local a = Instance.new("Animation")
+            a.Name = vName
+            a.AnimationId = resolvedIds[idx] or resolvedIds[1]
+            a.Parent = folder
+        end
+    else
+        for idx, animObj in ipairs(existingAnims) do
+            animObj.AnimationId = resolvedIds[idx] or resolvedIds[1]
+        end
+    end
+end
+
+local function RestoreFolderAnimationIds(animateScript, folderName)
+    local folder = animateScript:FindFirstChild(folderName)
+    local saved = DefaultSlotIds[folderName]
+    if not folder or not saved then return end
+
+    for _, animObj in ipairs(folder:GetChildren()) do
+        if animObj:IsA("Animation") and saved[animObj.Name] then
+            animObj.AnimationId = saved[animObj.Name]
+        end
+    end
+end
+
+local function ApplyCatMovementSet(enabled)
+    local char = LocalPlayer.Character
+    if not char then return end
+    local animateScript = char:FindFirstChild("Animate")
+    local hum = char:FindFirstChildOfClass("Humanoid")
+    if not animateScript or not hum then return end
+
+    CaptureDefaultSlots(animateScript)
+
+    if enabled then
+        local resolvedIdle = ResolveAnimationId(Config.IdleAnimId)
+        SetFolderAnimationIds(animateScript, "idle", { "Animation1", "Animation2" }, { resolvedIdle, resolvedIdle })
+
+        for _, slotData in pairs(Config.MovementAnims) do
+            local resolved = ResolveAnimationId(slotData.Id)
+            SetFolderAnimationIds(animateScript, slotData.Folder, slotData.Names, { resolved })
+        end
+    else
+        RestoreFolderAnimationIds(animateScript, "idle")
+        for _, slotData in pairs(Config.MovementAnims) do
+            RestoreFolderAnimationIds(animateScript, slotData.Folder)
+        end
+    end
+
+    local animComp = hum:FindFirstChildOfClass("Animator")
+    if animComp then
+        for _, track in ipairs(animComp:GetPlayingAnimationTracks()) do
+            if track.Priority == Enum.AnimationPriority.Idle or track.Priority == Enum.AnimationPriority.Movement then
+                track:Stop(0.1)
+            end
+        end
+    end
+
+    if animateScript:IsA("LocalScript") then
+        animateScript.Enabled = false
+        task.wait(0.05)
+        animateScript.Enabled = true
+    end
+end
+
+-- // Sprint, Always-On Floor Height & Always-On Tool Arm Rotation Helpers
+local function FindRootJoint(char)
+    if not char then return nil end
+    local hrp = char:FindFirstChild("HumanoidRootPart")
+    local lowerTorso = char:FindFirstChild("LowerTorso")
+    if lowerTorso and lowerTorso:FindFirstChild("Root") then
+        return lowerTorso.Root
+    end
+    if hrp then
+        for _, desc in ipairs(char:GetDescendants()) do
+            if desc:IsA("Motor6D") and (desc.Name == "Root" or desc.Part1 == lowerTorso) then
+                return desc
+            end
+        end
+    end
+    return nil
+end
+
+local function FindRightArmJoint(char)
+    if not char then return nil end
+    local rShoulder = char:FindFirstChild("RightShoulder", true)
+    if rShoulder and rShoulder:IsA("Motor6D") then
+        return rShoulder
+    end
+    local torso = char:FindFirstChild("Torso")
+    if torso then
+        local legacyShoulder = torso:FindFirstChild("Right Shoulder")
+        if legacyShoulder and legacyShoulder:IsA("Motor6D") then
+            return legacyShoulder
+        end
+    end
+    return nil
+end
+
+local function CaptureCharacterJoints(char)
+    RootJointOriginalC0 = nil
+    RightArmJoint = nil
+    RightArmOriginalC0 = nil
+
+    local rootJoint = FindRootJoint(char)
+    if rootJoint then
+        RootJointOriginalC0 = rootJoint.C0
+    end
+
+    local armJoint = FindRightArmJoint(char)
+    if armJoint then
+        RightArmJoint = armJoint
+        RightArmOriginalC0 = armJoint.C0
+    end
+end
+
+local function HasEquippedTool(char)
+    if not char then return false end
+    for _, child in ipairs(char:GetChildren()) do
+        if child:IsA("Tool") then
+            return true
+        end
+    end
+    return false
+end
+
+local function ApplyToolArmRotation(char, dt)
+    if not RightArmJoint or not RightArmJoint.Parent then
+        RightArmJoint = FindRightArmJoint(char)
+        RightArmOriginalC0 = RightArmJoint and RightArmJoint.C0 or nil
+    end
+    if not RightArmJoint or not RightArmOriginalC0 then return end
+
+    local targetC0 = RightArmOriginalC0
+    if HasEquippedTool(char) then
+        targetC0 = RightArmOriginalC0 * CFrame.Angles(math.rad(State.ToolArmPitchDeg), 0, 0)
+    end
+
+    RightArmJoint.C0 = RightArmJoint.C0:Lerp(targetC0, math.clamp(dt * 16, 0, 1))
+end
+
+local function GetFloorHeightCFrame()
+    return CFrame.new(0, State.FloorHeightOffset, 0)
+end
+
+local function ResetRootJointLean()
+    local joint = FindRootJoint(LocalPlayer.Character)
+    if joint and RootJointOriginalC0 then
+        local targetC0 = RootJointOriginalC0 * GetFloorHeightCFrame()
+        joint.C0 = joint.C0:Lerp(targetC0, 0.25)
+    end
+end
+
+local function TriggerSprintJumpOnce()
+    if not Animator or SprintJumpTriggeredForMove then return end
+    SprintJumpTriggeredForMove = true
+
+    if SprintJumpTrack then
+        pcall(function() SprintJumpTrack:Stop(0.05) end)
+        SprintJumpTrack = nil
+    end
+
+    local anim = Instance.new("Animation")
+    anim.AnimationId = ResolveAnimationId(Config.SprintJumpAnimId)
+    local ok, track = pcall(function()
+        return Animator:LoadAnimation(anim)
+    end)
+    anim:Destroy()
+
+    if ok and track then
+        track.Priority = Enum.AnimationPriority.Action3
+        track.Looped = false
+        track:Play(0.1, 1, 1.1)
+        SprintJumpTrack = track
+        track.Stopped:Once(function()
+            if SprintJumpTrack == track then
+                SprintJumpTrack = nil
+            end
+        end)
+    end
+end
+
+RunService.RenderStepped:Connect(function(dt)
+    if not Humanoid or not Character then return end
+
+    ApplySemiNoclipStep()
+    ApplyToolArmRotation(Character, dt)
+
+    local isMoving = Humanoid.MoveDirection.Magnitude > 0.05
+    local shouldSprint = State.SprintEnabled and isMoving
+
+    if shouldSprint then
+        if Humanoid.WalkSpeed ~= Config.SprintSpeed then
+            Humanoid.WalkSpeed = Config.SprintSpeed
+        end
+        TriggerSprintJumpOnce()
+
+        local joint = FindRootJoint(Character)
+        if joint and RootJointOriginalC0 then
+            local t = tick() * 11
+            local verticalLift = math.abs(math.sin(t)) * 0.45 + 0.15 + State.FloorHeightOffset
+            local leanPitch = -math.rad(22) + (math.cos(t) * math.rad(6))
+            local targetC0 = RootJointOriginalC0
+                * CFrame.new(0, verticalLift, 0)
+                * CFrame.Angles(leanPitch, 0, 0)
+            joint.C0 = joint.C0:Lerp(targetC0, math.clamp(dt * 14, 0, 1))
+        end
+    else
+        SprintJumpTriggeredForMove = false
+        if Humanoid.WalkSpeed == Config.SprintSpeed then
+            Humanoid.WalkSpeed = DefaultWalkSpeed
+        end
+        ResetRootJointLean()
+    end
+end)
+
+-- // Emote Helpers (Includes Auto-Switching Loop Emote + Movement Guard)
+local function UpdateLoopEmoteButtonVisual()
+    if not MobileLoopEmoteBtn then return end
+    local active = State.EmoteLoopEnabled
+    TweenService:Create(MobileLoopEmoteBtn, TweenInfo.new(0.2, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+        BackgroundColor3 = active and Color3.fromRGB(42, 44, 52) or Color3.fromRGB(22, 23, 28),
+        TextColor3 = Color3.fromRGB(255, 255, 255),
+    }):Play()
+    if MobileLoopStroke then
+        TweenService:Create(MobileLoopStroke, TweenInfo.new(0.2), {
+            Color = MobileLoopLocked and Color3.fromRGB(255, 255, 255)
+                or (active and Color3.fromRGB(225, 228, 236) or Color3.fromRGB(115, 118, 132)),
+            Thickness = (active or MobileLoopLocked) and 2 or 1.2,
+        }):Play()
+    end
+end
+
+local function StopAllEmotes(disableLoop)
+    if disableLoop then
+        EmoteLoopToken += 1
+        State.EmoteLoopEnabled = false
+        UpdateLoopEmoteButtonVisual()
+    end
+    if CurrentEmoteTrack then
+        pcall(function()
+            CurrentEmoteTrack:Stop(0.15)
+        end)
+    end
+    CurrentEmoteTrack = nil
+    State.ActiveEmoteName = nil
+    SetPurrAudio(false)
+end
+
+local function PlayEmote(emoteName, fromLoopCycle)
+    if IsPlayerMovingOrJumping() then
+        return
+    end
+
+    local emoteData
+    for _, e in ipairs(Config.Emotes) do
+        if e.Name == emoteName then
+            emoteData = e
+            break
+        end
+    end
+    if not emoteData or not Character or not Humanoid or not Animator then return end
+
+    if not fromLoopCycle and State.ActiveEmoteName == emoteName and CurrentEmoteTrack and CurrentEmoteTrack.IsPlaying then
+        StopAllEmotes(true)
+        return
+    end
+
+    StopAllEmotes(false)
+
+    for _, track in ipairs(Animator:GetPlayingAnimationTracks()) do
+        if track.Priority ~= Enum.AnimationPriority.Idle then
+            pcall(function() track:Stop(0.1) end)
+        end
+    end
+
+    local anim = Instance.new("Animation")
+    anim.AnimationId = ResolveAnimationId(emoteData.Id)
+
+    local ok, track = pcall(function()
+        return Animator:LoadAnimation(anim)
+    end)
+    anim:Destroy()
+
+    if not ok or not track then
+        return
+    end
+
+    track.Priority = Enum.AnimationPriority.Action4
+    track.Looped = emoteData.Loop
+    track:Play(0.15, 1, 1)
+
+    CurrentEmoteTrack = track
+    State.ActiveEmoteName = emoteName
+
+    if emoteName == "Purr" then
+        SetPurrAudio(true)
+    end
+
+    if State.EmoteLoopEnabled then
+        local myToken = EmoteLoopToken
+        local function advanceLoop()
+            if not (State.EmoteLoopEnabled and EmoteLoopToken == myToken) then return end
+            if IsPlayerMovingOrJumping() then
+                task.delay(0.35, advanceLoop)
+                return
+            end
+            EmoteLoopIndex = (EmoteLoopIndex % #Config.Emotes) + 1
+            PlayEmote(Config.Emotes[EmoteLoopIndex].Name, true)
+        end
+
+        if emoteData.Loop then
+            task.delay(Config.LoopEmoteCycleDuration, function()
+                if State.ActiveEmoteName == emoteName then
+                    advanceLoop()
+                end
+            end)
+        else
+            track.Stopped:Once(advanceLoop)
+        end
+    elseif not emoteData.Loop then
+        track.Stopped:Once(function()
+            if State.ActiveEmoteName == emoteName then
+                CurrentEmoteTrack = nil
+                State.ActiveEmoteName = nil
+                if emoteName == "Purr" then
+                    SetPurrAudio(false)
+                end
+            end
+        end)
+    end
+end
+
+local function SetEmoteLoopEnabled(enabled)
+    EmoteLoopToken += 1
+    State.EmoteLoopEnabled = enabled
+    UpdateLoopEmoteButtonVisual()
+
+    if enabled then
+        if #Config.Emotes == 0 then return end
+        if IsPlayerMovingOrJumping() then
+            return
+        end
+        EmoteLoopIndex = (EmoteLoopIndex % #Config.Emotes) + 1
+        PlayEmote(Config.Emotes[EmoteLoopIndex].Name, true)
+    else
+        StopAllEmotes(false)
+    end
+end
+
+local function BindMovementStop(hum)
+    if MoveConn then MoveConn:Disconnect() MoveConn = nil end
+    if JumpConn then JumpConn:Disconnect() JumpConn = nil end
+    if not hum then return end
+
+    MoveConn = hum:GetPropertyChangedSignal("MoveDirection"):Connect(function()
+        if State.StopOnMove and State.ActiveEmoteName and hum.MoveDirection.Magnitude > 0.05 then
+            StopAllEmotes(true)
+        end
+    end)
+
+    JumpConn = hum.Jumping:Connect(function(active)
+        if State.StopOnMove and active and State.ActiveEmoteName then
+            StopAllEmotes(true)
+        end
+    end)
+end
+
+BindMovementStop(Humanoid)
+
+-- // Workspace Character Accessories Helpers
+local function GetWorkspacePlayerCharacter()
+    local wsChar = workspace:FindFirstChild(LocalPlayer.Name)
+    if wsChar and wsChar:IsA("Model") then
+        return wsChar
+    end
+    return LocalPlayer.Character
+end
+
+local function ClearAccessories()
+    for _, acc in ipairs(EquippedAccessories) do
+        if acc and acc.Parent then
+            pcall(function() acc:Destroy() end)
+        end
+    end
+    EquippedAccessories = {}
+end
+
+local function LoadAccessoryTemplates(digits)
+    if AccessoryCache[digits] then
+        return AccessoryCache[digits]
+    end
+
+    local rootObj = nil
+    local ok, objs = pcall(function()
+        return game:GetObjects("rbxassetid://" .. digits)
+    end)
+    if ok and type(objs) == "table" and objs[1] then
+        rootObj = objs[1]
+    else
+        local ok2, model = pcall(function()
+            return InsertService:LoadAsset(tonumber(digits))
+        end)
+        if ok2 and model then
+            rootObj = model
+        end
+    end
+
+    if not rootObj then
+        return nil
+    end
+
+    local all = rootObj:GetDescendants()
+    table.insert(all, rootObj)
+
+    local accoutrements = {}
+    for _, d in ipairs(all) do
+        if d:IsA("Accoutrement") then
+            table.insert(accoutrements, d)
+        end
+    end
+
+    if #accoutrements > 0 then
+        AccessoryCache[digits] = { Kind = "Accoutrement", Items = accoutrements }
+        return AccessoryCache[digits]
+    end
+
+    if rootObj:IsA("BasePart") or rootObj:IsA("Model") then
+        AccessoryCache[digits] = { Kind = "Fallback", Items = { rootObj } }
+        return AccessoryCache[digits]
+    end
+
+    return nil
+end
+
+local function ForceWeldHandleToCharacter(char, accessory, item)
+    local handle = accessory:FindFirstChild("Handle")
+    if not handle or not handle:IsA("BasePart") then return end
+
+    handle.Anchored = false
+    handle.CanCollide = false
+    handle.Massless = true
+
+    local alreadyWelded = false
+    for _, d in ipairs(handle:GetDescendants()) do
+        if d:IsA("Weld") or d:IsA("WeldConstraint") or d:IsA("Motor6D") then
+            alreadyWelded = true
+            break
+        end
+    end
+    if alreadyWelded then return end
+
+    local targetPart = char:FindFirstChild(item.FallbackPart) or char:FindFirstChild("Head") or char:FindFirstChild("HumanoidRootPart")
+    if not targetPart or not targetPart:IsA("BasePart") then return end
+
+    local charAtt = item.AttachmentName and char:FindFirstChild(item.AttachmentName, true)
+    local handleAtt = item.AttachmentName and handle:FindFirstChild(item.AttachmentName, true)
+
+    local weld = Instance.new("Weld")
+    weld.Name = "FunnyCat_Weld"
+    weld.Part0 = targetPart
+    weld.Part1 = handle
+
+    if charAtt and charAtt:IsA("Attachment") and handleAtt and handleAtt:IsA("Attachment") then
+        weld.C0 = charAtt.CFrame
+        weld.C1 = handleAtt.CFrame
+    elseif item.FallbackPart == "LowerTorso" then
+        weld.C0 = CFrame.new(0, 0, 0.55)
+    else
+        weld.C0 = CFrame.new(0, 0.65, 0)
+    end
+
+    weld.Parent = handle
+end
+
+local function ApplyAccessories()
+    ClearAccessories()
+    local char = GetWorkspacePlayerCharacter()
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
+    if not char or not hum then return end
+
+    for _, item in ipairs(Config.Accessories) do
+        local digits = tostring(item.Id):match("%d+")
+        local attachedAny = false
+
+        if digits then
+            local entry = LoadAccessoryTemplates(digits)
+            if entry and entry.Items then
+                for _, tpl in ipairs(entry.Items) do
+                    local okClone, clone = pcall(function() return tpl:Clone() end)
+                    if okClone and clone then
+                        clone.Name = "FunnyCat_" .. item.Name
+                        if entry.Kind == "Accoutrement" and clone:IsA("Accoutrement") then
+                            clone.Parent = char
+                            pcall(function() hum:AddAccessory(clone) end)
+                            ForceWeldHandleToCharacter(char, clone, item)
+                            table.insert(EquippedAccessories, clone)
+                            attachedAny = true
+                        elseif clone:IsA("BasePart") then
+                            local target = char:FindFirstChild(item.FallbackPart) or char:FindFirstChild("HumanoidRootPart")
+                            if target then
+                                clone.Anchored = false
+                                clone.CanCollide = false
+                                clone.Massless = true
+                                clone.CFrame = target.CFrame
+                                clone.Parent = char
+                                local weld = Instance.new("WeldConstraint")
+                                weld.Part0 = target
+                                weld.Part1 = clone
+                                weld.Parent = clone
+                                table.insert(EquippedAccessories, clone)
+                                attachedAny = true
+                            end
+                        elseif clone:IsA("Model") then
+                            local target = char:FindFirstChild(item.FallbackPart) or char:FindFirstChild("HumanoidRootPart")
+                            clone.Parent = char
+                            if target then
+                                clone:PivotTo(target.CFrame)
+                                for _, desc in ipairs(clone:GetDescendants()) do
+                                    if desc:IsA("BasePart") then
+                                        desc.Anchored = false
+                                        desc.CanCollide = false
+                                        desc.Massless = true
+                                        local weld = Instance.new("WeldConstraint")
+                                        weld.Part0 = target
+                                        weld.Part1 = desc
+                                        weld.Parent = desc
+                                    end
+                                end
+                            end
+                            table.insert(EquippedAccessories, clone)
+                            attachedAny = true
+                        end
+                    end
+                end
+            end
+        end
+
+        if not attachedAny then
+            local target = char:FindFirstChild(item.FallbackPart) or char:FindFirstChild("HumanoidRootPart")
+            if target then
+                local part = Instance.new("Part")
+                part.Name = "FunnyCat_" .. item.Name .. "_Fallback"
+                part.Size = item.FallbackPart == "Head" and Vector3.new(0.9, 0.5, 0.5) or Vector3.new(0.35, 0.35, 1.4)
+                part.Color = Color3.fromRGB(245, 248, 255)
+                part.Material = Enum.Material.SmoothPlastic
+                part.CanCollide = false
+                part.Massless = true
+                part.CFrame = target.CFrame * (item.FallbackPart == "Head" and CFrame.new(0, 0.75, 0) or CFrame.new(0, 0, 0.9))
+                part.Parent = char
+
+                local weld = Instance.new("WeldConstraint")
+                weld.Part0 = target
+                weld.Part1 = part
+                weld.Parent = part
+                table.insert(EquippedAccessories, part)
+            end
+        end
+    end
+end
+
+-- // Mobile Single Loop Emote Toggle Overlay (White Text, No Badge)
+local MobileGui = Instance.new("ScreenGui")
+MobileGui.Name = "FunnyCatMobileLoopEmote"
+MobileGui.ResetOnSpawn = false
+MobileGui.Enabled = false
+MobileGui.IgnoreGuiInset = true
+MobileGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+MobileGui.Parent = (gethui and gethui()) or game:GetService("CoreGui")
+
+local function AttachCircleInteractions(btn, onTap)
+    local HoldToken = 0
+    local Holding = false
+    local Dragging = false
+    local DragStart, StartPos
+
+    btn.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            Holding = true
+            Dragging = false
+            HoldToken += 1
+            local myToken = HoldToken
+            DragStart = input.Position
+            StartPos = btn.Position
+
+            TweenService:Create(btn, TweenInfo.new(0.1), { Size = UDim2.fromOffset(70, 70) }):Play()
+
+            task.delay(2, function()
+                if Holding and HoldToken == myToken and not Dragging then
+                    MobileLoopLocked = not MobileLoopLocked
+                    UpdateLoopEmoteButtonVisual()
+                end
+            end)
+        end
+    end)
+
+    UserInputService.InputChanged:Connect(function(input)
+        if Holding and not MobileLoopLocked and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+            local delta = input.Position - DragStart
+            if delta.Magnitude > Config.MobileDragThreshold then
+                Dragging = true
+                HoldToken += 1
+                local scaledDelta = delta * Config.MobileDragSensitivity
+                btn.Position = UDim2.new(
+                    StartPos.X.Scale,
+                    StartPos.X.Offset + scaledDelta.X,
+                    StartPos.Y.Scale,
+                    StartPos.Y.Offset + scaledDelta.Y
+                )
+            end
+        end
+    end)
+
+    btn.InputEnded:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            TweenService:Create(btn, TweenInfo.new(0.18, Enum.EasingStyle.Back, Enum.EasingDirection.Out), {
+                Size = UDim2.fromOffset(76, 76),
+            }):Play()
+            if Holding and not Dragging and typeof(onTap) == "function" then
+                onTap()
+            end
+            Holding = false
+            Dragging = false
+            HoldToken += 1
+        end
+    end)
+end
+
+MobileLoopEmoteBtn = Instance.new("TextButton")
+MobileLoopEmoteBtn.Name = "CatMobile_LoopEmote"
+MobileLoopEmoteBtn.Size = UDim2.fromOffset(76, 76)
+MobileLoopEmoteBtn.Position = UDim2.new(1, -114, 0.62, 0)
+MobileLoopEmoteBtn.BackgroundColor3 = Color3.fromRGB(22, 23, 28)
+MobileLoopEmoteBtn.BackgroundTransparency = 0.12
+MobileLoopEmoteBtn.Text = "LOOP\nEMOTE"
+MobileLoopEmoteBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+MobileLoopEmoteBtn.TextSize = 11
+MobileLoopEmoteBtn.TextWrapped = true
+MobileLoopEmoteBtn.Font = Enum.Font.GothamBlack
+MobileLoopEmoteBtn.AutoButtonColor = false
+MobileLoopEmoteBtn.Active = true
+MobileLoopEmoteBtn.ZIndex = 50
+MobileLoopEmoteBtn.Parent = MobileGui
+
+local LoopCorner = Instance.new("UICorner")
+LoopCorner.CornerRadius = UDim.new(1, 0)
+LoopCorner.Parent = MobileLoopEmoteBtn
+
+MobileLoopStroke = Instance.new("UIStroke")
+MobileLoopStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+MobileLoopStroke.Thickness = 1.2
+MobileLoopStroke.Color = Color3.fromRGB(115, 118, 132)
+MobileLoopStroke.Transparency = 0.15
+MobileLoopStroke.Parent = MobileLoopEmoteBtn
+
+AttachCircleInteractions(MobileLoopEmoteBtn, function()
+    SetEmoteLoopEnabled(not State.EmoteLoopEnabled)
+end)
+
+-- // Respawn Handler
+LocalPlayer.CharacterAdded:Connect(function(newChar)
+    Character = newChar
+    Humanoid = newChar:WaitForChild("Humanoid")
+    Animator = Humanoid:WaitForChild("Animator")
+    CaptureJumpDefaults(Humanoid)
+    DefaultSlotIds = {}
+    CurrentEmoteTrack = nil
+    SprintJumpTrack = nil
+    SprintJumpTriggeredForMove = false
+    State.ActiveEmoteName = nil
+    SetPurrAudio(false)
+    CaptureCharacterJoints(newChar)
+    BindMovementStop(Humanoid)
+
+    if State.LeaperJumpsEnabled then
+        ApplyLeaperJumps(true)
+    end
+
+    local animScript = newChar:WaitForChild("Animate", 5)
+    if animScript then
+        CaptureDefaultSlots(animScript)
+        if State.IdleEnabled then
+            task.wait(0.25)
+            ApplyCatMovementSet(true)
+        end
+    end
+
+    if State.AccessoriesEnabled then
+        task.wait(0.5)
+        ApplyAccessories()
+    end
+
+    if State.EmoteLoopEnabled then
+        task.wait(0.3)
+        SetEmoteLoopEnabled(true)
+    end
+end)
+
+if Character then
+    CaptureJumpDefaults(Humanoid)
+    CaptureCharacterJoints(Character)
+    task.spawn(function()
+        local animScript = Character:FindFirstChild("Animate") or Character:WaitForChild("Animate", 5)
+        if animScript then
+            CaptureDefaultSlots(animScript)
+        end
+    end)
+end
+
+-- // WindUI Tabs
+local CatTab = Window:Tab({ Title = "Cat Emotes", Icon = "cat" })
+local LookTab = Window:Tab({ Title = "Accessories", Icon = "sparkles" })
+local ControlsTab = Window:Tab({ Title = "PC & Mobile", Icon = "smartphone" })
+
+-- Emotes Tab
+CatTab:Toggle({
+    Title = "Auto Cat Idle & Movement",
+    Desc = "Swaps movement set.",
+    Value = false,
+    Callback = function(v)
+        State.IdleEnabled = v
+        ApplyCatMovementSet(v)
+    end
+})
+
+CatTab:Toggle({
+    Title = "Leaper Jumps",
+    Desc = "Smaller jump arc.",
+    Value = false,
+    Callback = function(v)
+        State.LeaperJumpsEnabled = v
+        ApplyLeaperJumps(v)
+    end
+})
+
+CatTab:Toggle({
+    Title = "Semi Noclip",
+    Desc = "Smooth leg clearance.",
+    Value = false,
+    Callback = function(v)
+        State.SemiNoclipEnabled = v
+    end
+})
+
+CatTab:Toggle({
+    Title = "Stop Emote When Moving",
+    Desc = "Cancels on move.",
+    Value = true,
+    Callback = function(v)
+        State.StopOnMove = v
+    end
+})
+
+CatTab:Section({ Title = "Emotes" })
+
+for _, emote in ipairs(Config.Emotes) do
+    CatTab:Button({
+        Title = emote.Name .. " [" .. emote.KeyLabel .. "]",
+        Desc = emote.Loop and "Loop" or "Once",
+        Callback = function()
+            PlayEmote(emote.Name, false)
+        end
+    })
+end
+
+CatTab:Button({
+    Title = "Stop Current Emote [G]",
+    Desc = "Stop active.",
+    Callback = function()
+        StopAllEmotes(true)
+    end
+})
+
+-- Accessories Tab
+LookTab:Toggle({
+    Title = "Toggle Cat Accessories",
+    Desc = "Equip pack.",
+    Value = false,
+    Callback = function(v)
+        State.AccessoriesEnabled = v
+        if v then
+            task.spawn(ApplyAccessories)
+        else
+            ClearAccessories()
+        end
+    end
+})
+
+LookTab:Toggle({
+    Title = "Accessory Links",
+    Desc = "Copy links.",
+    Value = false,
+    Callback = function(v)
+        if v then
+            CopyAccessoryLinks()
+        end
+    end
+})
+
+LookTab:Paragraph({
+    Title = "Pack",
+    Desc = "• Ears\n• Tail\n• Paws"
+})
+
+-- PC & Mobile Controls Tab
+ControlsTab:Toggle({
+    Title = "PC Keybind Support",
+    Desc = "Keys on/off.",
+    Value = true,
+    Callback = function(v)
+        State.KeybindsEnabled = v
+    end
+})
+
+ControlsTab:Paragraph({
+    Title = "Keys",
+    Desc = "Z X C V B N • G • RShift"
+})
+
+ControlsTab:Toggle({
+    Title = "Mobile Loop Emote Toggle",
+    Desc = "Float toggle.",
+    Value = false,
+    Callback = function(v)
+        State.MobileUIEnabled = v
+        MobileGui.Enabled = v
+        if not v and State.EmoteLoopEnabled then
+            SetEmoteLoopEnabled(false)
+        end
+    end
+})
+
+-- // PC Keybind Listener
+UserInputService.InputBegan:Connect(function(input, gameProcessed)
+    if gameProcessed or not State.KeybindsEnabled then return end
+    if input.KeyCode == Enum.KeyCode.G then
+        StopAllEmotes(true)
+        return
+    end
+    for _, emote in ipairs(Config.Emotes) do
+        if input.KeyCode == emote.Key then
+            PlayEmote(emote.Name, false)
+            break
+        end
+    end
+end)
